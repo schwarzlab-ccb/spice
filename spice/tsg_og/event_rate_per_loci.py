@@ -26,7 +26,7 @@ def calc_event_rate_per_loci(
     cur_length_scale_border = length_scale_boundaries[cur_length_scale]
     cur_events = final_events_df.query('pos == "internal" and type == @cur_type and chrom == @cur_chrom and width > @cur_length_scale_border[0] and width <= @cur_length_scale_border[1]').copy()
     if len(cur_events) == 0:
-        return np.array([]), np.array([])
+        return np.zeros((len(cur_selection_points[0]) + 1, 0))
 
     loci_pos = np.array([x[0].pos for x in cur_selection_points[0]])
     loci_fitness = np.maximum(0, np.array([x[0].fitness for x in cur_selection_points[length_scale_i]]))
@@ -38,7 +38,7 @@ def calc_event_rate_per_loci(
         (event_locus_overlaps.astype(int)) *
         loci_fitness[None, :] /
         (((event_locus_overlaps.astype(int)) * loci_fitness[None, :]).sum(axis=1) + 1)[:, None])
-    assert np.min(event_locus_overlaps_norm) >= 0
+    assert not event_locus_overlaps_norm.size or np.min(event_locus_overlaps_norm) >= 0
 
     # add baseline rates
     event_locus_overlaps_norm = np.concatenate([event_locus_overlaps_norm, (1 - event_locus_overlaps_norm.sum(axis=1))[:, None]], axis=1)
@@ -62,13 +62,10 @@ def calc_event_rate_per_loci_all_ls(
             cur_length_scale,
             cur_type
         )
-        if len(events_per_loci) == 0:
-            rates_for_all_ls[cur_length_scale, cur_type] = (0, np.zeros(len(cur_selection_points[0]) + 1))
-        else:
-            if len(events_per_loci[0]) == 0:
-                rates_for_all_ls[cur_length_scale, cur_type] = 0
-            else:   
-                rates_for_all_ls[cur_length_scale, cur_type] = (events_per_loci.shape[1], events_per_loci.mean(axis=1))
+        n_events = events_per_loci.shape[1]
+        rates_for_all_ls[cur_length_scale, cur_type] = (
+            n_events, events_per_loci.mean(axis=1) if n_events else
+            np.zeros(len(cur_selection_points[0]) + 1))
 
     return rates_for_all_ls
 

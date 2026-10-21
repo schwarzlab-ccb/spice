@@ -141,7 +141,7 @@ def collect_data_per_length_scale(
         length_scale_boundaries=DEFAULT_LENGTH_SCALE_BOUNDARIES,
         filter_plateaus=True,
         loci_results_dir=None,
-        assert_non_empty=True,
+        assert_non_empty=False,
         N_bootstrap=1_000,
         N_kernel=100_000
         ):
@@ -161,38 +161,43 @@ def collect_data_per_length_scale(
         log_debug(logger, f'Processing length scale {cur_length_scale} and type {cur_type} for chromosome {cur_chrom}')
         cur_widths = get_cur_widths(
             final_events_df, cur_chrom, cur_length_scale=cur_length_scale, cur_type=cur_type)
-        if len(cur_widths) == 0:
-            if assert_non_empty:
-                raise ValueError(f'No events found for {cur_chrom}, {cur_length_scale}, {cur_type}')
-            else:
-                logger.warning(f'No events found for {cur_chrom}, {cur_length_scale}, {cur_type}, skipping')
-                data_per_length_scale[(cur_length_scale, cur_type)] = None
-                continue
+        if len(cur_widths) == 0 and assert_non_empty:
+            raise ValueError(f'No events found for {cur_chrom}, {cur_length_scale}, {cur_type}')
 
         cur_length_scale_border = length_scale_boundaries[cur_length_scale]
         cur_events = final_events_df.query('pos == "internal" and type == @cur_type and chrom == @cur_chrom and width > @cur_length_scale_border[0] and width <= @cur_length_scale_border[1]').copy()
     
         log_debug(logger, 'Create events in segmentation')
-        loci_width = int(np.round(np.mean(cur_widths) / segment_size_dict[cur_length_scale], 0))
+        loci_width = (int(np.round(np.mean(cur_widths) / segment_size_dict[cur_length_scale], 0))
+                      if len(cur_widths) else 0)
         signals = (create_events_in_segmentation(
             cur_events, bin_df=segment_size_dict[cur_length_scale], skip_tqdm=True)
             .loc[cur_chrom].sum(axis=1).values)
         
-        log_debug(logger, 'Create convolution kernel and height_multiplier')
-        kernel = create_convolution_kernel(
-            cur_widths, segment_size_dict[cur_length_scale], N_kernel, which='locus')
-        height_multiplier = create_height_multiplier(
-            cur_widths, cur_chrom, cur_length_scale, cur_type, loci_width, segment_size_dict=segment_size_dict,
-            n_widths=N_kernel, n_sims=100)
-        centromere_values = create_centromere_values(
-            cur_chrom, cur_length_scale, cur_widths, segment_size_dict[cur_length_scale])
+        if len(cur_widths):
+            log_debug(logger, 'Create convolution kernel and height_multiplier')
+            kernel = create_convolution_kernel(
+                cur_widths, segment_size_dict[cur_length_scale], N_kernel, which='locus')
+            height_multiplier = create_height_multiplier(
+                cur_widths, cur_chrom, cur_length_scale, cur_type, loci_width, segment_size_dict=segment_size_dict,
+                n_widths=N_kernel, n_sims=100)
+            centromere_values = create_centromere_values(
+                cur_chrom, cur_length_scale, cur_widths, segment_size_dict[cur_length_scale])
         
+        else:
+            # No width distribution exists. Preserve the dense eight-track schema;
+            # convolution_simulation returns zeros before inspecting these fields.
+            logger.info(f'No events for {cur_chrom}, {cur_length_scale}, {cur_type}; using a zero track')
+            kernel = np.array([], dtype=float)
+            height_multiplier = np.zeros_like(signals, dtype=float)
+            centromere_values = None
+
         # Define centromere region and non-centromere index
         centro_start, centro_end = CENTROMERES_OBSERVED.loc[cur_chrom, cur_length_scale].values
         centro_start_i, centro_end_i = int(centro_start // segment_size_dict[cur_length_scale]), int(centro_end // segment_size_dict[cur_length_scale])
         non_centromere_index = np.setdiff1d(np.arange(len(signals)), np.arange(centro_start_i, centro_end_i))
         
-        cur_loss_norm = np.mean(signals[non_centromere_index])
+        cur_loss_norm = np.mean(signals[non_centromere_index]) if len(cur_widths) else 1.0
         
         # Use tuple (cur_length_scale, cur_type) as dictionary key
         data_per_length_scale[(cur_length_scale, cur_type)] = {
@@ -212,8 +217,6 @@ def collect_data_per_length_scale(
         }
 
     for key in data_per_length_scale.keys():
-        if data_per_length_scale[key] is None or data_per_length_scale[('small', 'gain')] is None:
-            continue
         data_per_length_scale[key]['signal_upsampling'] = (
             len(data_per_length_scale[('small', 'gain')]['signals']) / len(data_per_length_scale[key]['signals'])
         )
@@ -291,6 +294,17 @@ def _optimize_selection_points(N_iterations, best_selection_points_per_cluster, 
     assert allowed_fitness_change.shape == (8, len(best_selection_points_per_cluster)), (allowed_fitness_change.shape, len(best_selection_points_per_cluster))
     if ls_to_optimize is not None:
         allowed_fitness_change[np.setdiff1d(np.arange(8), ls_to_optimize), :] = False
+    # Empty tracks carry no fitness information, even when another track has loci.
+    empty_tracks = [i for i, data in enumerate(data_per_length_scale.values())
+                    if len(data['cur_widths']) == 0]
+    if empty_tracks:
+        allowed_fitness_change = allowed_fitness_change.copy()
+        allowed_fitness_change[empty_tracks, :] = False
+        best_selection_points_per_cluster = copy_list_of_selection_points(best_selection_points_per_cluster)
+        for cluster in best_selection_points_per_cluster:
+            for i in empty_tracks:
+                cluster[i].loci = [Locus(locus.pos, 0) for locus in cluster[i].loci]
+        cur_selection_points_per_cluster = copy_list_of_selection_points(best_selection_points_per_cluster)
     if not isinstance(max_fitness, (list, np.ndarray)):
         max_fitness = np.array([max_fitness] * 8)
     else:
@@ -609,6 +623,9 @@ def detect_tsgs_ogs_for_all_length_scales(
     
     log_debug(logger, f"Detection for chromosome {cur_chrom} completed and saved.")
     
+    # The initial baseline placeholder is not a detected locus.
+    if best_selection_points and not any(len(cluster) for cluster in best_selection_points[0]):
+        best_selection_points = [[] for _ in range(8)]
     return best_selection_points, total_losses, total_selection_points
 
 
@@ -625,6 +642,8 @@ def flip_up_down_assignment(
     filename=None,
     max_pos_change=1e5):
     log_debug(logger, 'Flipping up/down assignment of loci')
+    if not final_selection_points[0]:
+        return copy_list_of_selection_points(final_selection_points)
 
     assert all([x['chrom']==cur_chrom for x in data_per_length_scale.values()]), f'Wrong data_per_length_scale for current chrom {cur_chrom}'
 
@@ -646,8 +665,8 @@ def flip_up_down_assignment(
         cur_left_i = [max(0, p - int(data['loci_width'] / 4)) for data, p in zip(data_per_length_scale.values(), cur_pos_bin)]
         cur_right_i = [min(len(data['signals']), p + int(data['loci_width'] / 4)) for data, p in zip(data_per_length_scale.values(), cur_pos_bin)]
 
-        max_above = [max(a[l:r]) for a, l, r in zip(conv_below_signal, cur_left_i, cur_right_i)]
-        max_below = [max(b[l:r]) for b, l, r in zip(conv_above_signal, cur_left_i, cur_right_i)]
+        max_above = [max(a[l:r], default=0) for a, l, r in zip(conv_below_signal, cur_left_i, cur_right_i)]
+        max_below = [max(b[l:r], default=0) for b, l, r in zip(conv_above_signal, cur_left_i, cur_right_i)]
         if is_up:
             cur_up_down_deviation_neighborhood = [max_below[i] if i % 2 == 0 else max_above[i] for i in range(8)]
         else:
@@ -740,6 +759,8 @@ def rank_loci(
         max_n_clusters = len(best_selection_points[0])
     best_selection_points = [list(x) for x in copy_list_of_selection_points(best_selection_points)]
     N_clusters = len(best_selection_points[0])
+    if N_clusters == 0:
+        return [(best_selection_points, [], [])]
 
     original_up_down_order = (np.stack([[x[0].fitness > 0 for x in y] for y in best_selection_points[::2]]) > 0).any(axis=0)
     # allowed_fitness_change = np.stack([[x[0].fitness != 0 for x in y] for y in best_selection_points])
@@ -889,6 +910,10 @@ def within_ci_fitness_filter(
         for i, (data, cur_zero_conv, cur_base_conv) in enumerate(
             zip(data_per_length_scale.values(), zero_conv, base_conv)):
             
+            if len(data['cur_widths']) == 0:
+                adjusted_selection_points[i] = list(cur_zero_selection_points[i])
+                continue
+
             cur_pos_i = int(np.round(cur_pos / segment_size_dict[data['length_scale']], 0))
             cur_loci_width_i = int(data['loci_width'] / 4)
             left_i = max(0, cur_pos_i - cur_loci_width_i)
@@ -1444,7 +1469,8 @@ def filter_loci(
             0: 'small', 1: 'small', 2: 'mid1', 3: 'mid1', 4: 'mid2', 5: 'mid2', 6: 'large', 7: 'large'
             }[x] for x in largest_nonzero_ls_i]
         largest_nonzero_ls_kernel_size = [
-            data_per_length_scale[(x, 'gain')]['loci_width'] * DEFAULT_SEGMENT_SIZE_DICT[x]
+            (data_per_length_scale[(x, 'gain')]['loci_width'] or
+             data_per_length_scale[(x, 'loss')]['loci_width']) * DEFAULT_SEGMENT_SIZE_DICT[x]
             for x in largest_nonzero_ls]
 
         loci_to_keep_bool, loci_to_keep, loci_to_remove = _identify_loci_to_filter(
@@ -1588,7 +1614,8 @@ def _identify_loci_to_filter(
         0: 'small', 1: 'small', 2: 'mid1', 3: 'mid1', 4: 'mid2', 5: 'mid2', 6: 'large', 7: 'large'
         }[x] for x in largest_nonzero_ls_i]
     largest_nonzero_ls_kernel_size = [
-        data_per_length_scale[(x, 'gain')]['loci_width'] * DEFAULT_SEGMENT_SIZE_DICT[x]
+        (data_per_length_scale[(x, 'gain')]['loci_width'] or
+             data_per_length_scale[(x, 'loss')]['loci_width']) * DEFAULT_SEGMENT_SIZE_DICT[x]
         for x in largest_nonzero_ls]
     width_to_kernel_ratio_largest = nr_stds_widths * np.array([np.std(x) for x in loci_widths]) / largest_nonzero_ls_kernel_size
     log_debug(logger, f'Removing loci based on width to kernel ratio (largest nonzero LS): {np.sum(width_to_kernel_ratio_largest > th_width_to_kernel_ratio_largest)} out of {len(width_to_kernel_ratio_largest)} loci')

@@ -123,6 +123,14 @@ recombination of existing per-chromosome results, without rerunning detection.
 Production supports only the `rotate` null and `combined_fitness` (A+B) with
 `zpool_chrom` calibration. These settings apply to observed loci and their permutation null.
 
+Sparse cohorts may have no internal events in a chromosome/length-scale/direction
+category. These categories remain in the eight-track model with zero signal,
+zero bootstrap bounds and zero fitted fitness. Their loss normalizer is one,
+so they contribute zero to the joint loss without division by zero. No widths
+or kernels are borrowed from another cohort. Strict preprocessing callers can
+still request `assert_non_empty=True`. CI coverage retains its strict-bound
+convention, including zero-signal bins. Use fresh caches when adopting this fix.
+
 The CLI/config default is `loci_detection.N_bootstrap: 100` for the signal's
 2.5% and 97.5% bootstrap quantiles. This is a runtime/storage compromise; use
 `1000` for more stable tail estimates when resources permit. Signal resampling
