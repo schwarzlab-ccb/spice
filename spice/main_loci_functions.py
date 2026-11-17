@@ -984,7 +984,7 @@ def loci_assignment(
                 "importlib.resources unavailable for reference_loci file"
             )
         try:
-            resource_name = os.path.basename(reference_loci_file or 'all_460_loci.tsv')
+            resource_name = os.path.basename(reference_loci_file or 'final_spice_loci.tsv')
             content = files('spice').joinpath('reference_loci', resource_name).read_text()
             logger.info('Loading loci positions from package resources')
             reference_loci_df = pd.read_csv(StringIO(content), sep='\t')

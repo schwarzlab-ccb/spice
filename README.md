@@ -457,7 +457,7 @@ table.
 
 Loci assignment requires:
 - **Event inference results**: `final_events.tsv` produced by the event_inference pipeline
-- **Reference loci**: defaults to `spice/reference_loci/all_460_loci.tsv`, the reference loci set created on TCGA data
+- **Reference loci**: defaults to `spice/reference_loci/final_spice_loci.tsv`, the reference loci set created on TCGA data
 
 ### 5.3 Expected Output
 

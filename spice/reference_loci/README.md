@@ -1,14 +1,10 @@
 # Overview of inferred loci from SPICE
 
-This directory contains the reference loci set inferred by SPICE for the associated publication.
-If you are interested in the top loci, either sort the loci by p-value or use the manually curated list of top 100 loci.
+This directory contains the reference loci set inferred by SPICE for the associated publication `final_spice_loci`: Complete loci set inferred by SPICE from 5,958 pan-cancer TCGA samples. This loci set was used for the analysis in the associated publication.
 
+If you want to provide your own reference loci list specify in the config file under `input_files` -> `reference_loci` (check that your file confers to the specified columns below).
 
-## Files
-* `all_460_loci`: Complete loci set inferred by SPICE from 5,966 pan-cancer TCGA samples. This loci set was used for the analysis in the associated publication.
-* `manual_curation_top_100_loci`: Manually curated list of the top 100 loci based on how pronounced the triangular shape is across all length scales.
-
-## Columns
+## Required Columns
 * `chrom`: Chromosome
 * `pos`: Genomic position
 * `type`: Locus class where `OG` indicates oncogene-like gain selection and `TSG` indicates tumor suppressor-like loss selection.
